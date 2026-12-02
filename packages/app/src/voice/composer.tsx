@@ -134,7 +134,13 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const startStreamingDictation = async () => {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const context = new AudioContext({ sampleRate: 16000 })
+      // Some mobile browsers reject a fixed 16 kHz context; capture at the device rate and resample below.
+      let context: AudioContext
+      try {
+        context = new AudioContext({ sampleRate: 16000 })
+      } catch {
+        context = new AudioContext()
+      }
       await context.resume()
       const source = context.createMediaStreamSource(stream)
       const processor = context.createScriptProcessor(4096, 1, 1)
@@ -180,8 +186,11 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         }
       }
 
-      socket.onerror = () => {
-        showToast({ title: language.t("voice.dictate.unsupported"), variant: "error" })
+      socket.onerror = (event) => {
+        showToast({
+          title: `${language.t("voice.dictate.unsupported")}: ${String((event as ErrorEvent).message ?? "websocket")}`,
+          variant: "error",
+        })
         stopRecording()
         setDictating(false)
         setInterim("")
@@ -190,10 +199,16 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       processor.onaudioprocess = (event) => {
         if (socket?.readyState !== WebSocket.OPEN) return
         const input = event.inputBuffer.getChannelData(0)
-        const pcm = new Int16Array(input.length)
-        for (let index = 0; index < input.length; index++) {
-          const sample = Math.max(-1, Math.min(1, input[index]))
-          pcm[index] = sample < 0 ? sample * 0x8000 : sample * 0x7fff
+        const ratio = context.sampleRate / 16000
+        const length = Math.max(1, Math.floor(input.length / ratio))
+        const pcm = new Int16Array(length)
+        for (let index = 0; index < length; index++) {
+          const start = Math.floor(index * ratio)
+          const end = Math.min(input.length, Math.max(start + 1, Math.floor((index + 1) * ratio)))
+          let sum = 0
+          for (let sample = start; sample < end; sample++) sum += input[sample]
+          const value = Math.max(-1, Math.min(1, sum / (end - start)))
+          pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff
         }
         socket.send(pcm.buffer)
       }
@@ -201,9 +216,10 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       audio = { context, source, processor }
       setDictating(true)
       setInterim(language.t("voice.dictate.listening"))
-    } catch {
-      showToast({ title: language.t("voice.dictate.permission"), variant: "error" })
+    } catch (error) {
+      showToast({ title: `${language.t("voice.dictate.permission")}: ${String(error)}`, variant: "error" })
       stopRecording()
+      setDictating(false)
     }
   }
 
