@@ -1,11 +1,23 @@
-import { Component, For } from "solid-js"
+import { Component, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { Button } from "@opencode/ui/button"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
+import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { SettingsRow } from "@/settings/row"
 import { pickVoice, speechSupported, updateVoiceSettings, voiceSettings } from "@opencode/session-ui/voice"
 import "@/settings/settings.css"
+
+type PackInfo = {
+  id: string
+  kind: "stt" | "tts"
+  language: string
+  name: string
+  license: string
+  size: number
+  installed: boolean
+  state: { status: "idle" | "installing" | "installed" | "error"; received: number; total: number; error?: string }
+}
 
 const languages = [
   { id: "en-US", label: "English" },
@@ -22,9 +34,73 @@ const languages = [
 
 const rates = [0.8, 1, 1.2, 1.5].map((value) => ({ id: String(value), label: `${value}×` }))
 
+const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`
+
 export const SettingsVoice: Component = () => {
   const language = useLanguage()
   const settings = voiceSettings
+
+  const [worker, setWorker] = createSignal(settings().worker)
+  const [packs, setPacks] = createSignal<PackInfo[]>([])
+  const [unreachable, setUnreachable] = createSignal(false)
+  let timer: ReturnType<typeof setInterval> | undefined
+
+  const base = () => worker().trim().replace(/\/+$/, "")
+
+  const refresh = async () => {
+    if (!base()) return
+    try {
+      const response = await fetch(`${base()}/packs`)
+      if (!response.ok) throw new Error(String(response.status))
+      const body = (await response.json()) as { packs: PackInfo[] }
+      setPacks(body.packs)
+      setUnreachable(false)
+    } catch {
+      setUnreachable(true)
+    }
+  }
+
+  const poll = (id: string) => {
+    if (timer) clearInterval(timer)
+    timer = setInterval(async () => {
+      await refresh()
+      const pack = packs().find((item) => item.id === id)
+      if (pack?.installed || pack?.state.status === "error") {
+        if (timer) clearInterval(timer)
+        timer = undefined
+      }
+    }, 1500)
+  }
+
+  const install = async (id: string) => {
+    await fetch(`${base()}/packs/install`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id }),
+    }).catch(() => setUnreachable(true))
+    poll(id)
+  }
+
+  onMount(() => void refresh())
+  onCleanup(() => {
+    if (timer) clearInterval(timer)
+  })
+
+  const packState = (pack: PackInfo) => {
+    if (pack.state.status === "installing") {
+      const percent = pack.state.total ? Math.round((pack.state.received / pack.state.total) * 100) : 0
+      return <span class="text-12-regular text-v2-text-text-muted">{language.t("settings.voice.packs.downloading", { percent })}</span>
+    }
+    if (pack.state.status === "error") {
+      return <span class="text-12-regular text-v2-text-text-muted">{language.t("settings.voice.packs.failed")}</span>
+    }
+    if (pack.installed) return <span class="text-12-regular text-v2-text-text-muted">✓</span>
+    return (
+      <Button size="small" variant="ghost" onClick={() => void install(pack.id)}>
+        {language.t("settings.voice.packs.download")}
+      </Button>
+    )
+  }
 
   return (
     <>
@@ -38,6 +114,35 @@ export const SettingsVoice: Component = () => {
       </div>
 
       <div class="settings-tab-body settings-tab-body--sectioned">
+        <SettingsRow
+          title={language.t("settings.voice.worker.title")}
+          description={language.t("settings.voice.worker.description")}
+        >
+          <div class="flex items-center gap-2">
+            <TextInput
+              appearance="small"
+              placeholder={language.t("settings.voice.worker.placeholder")}
+              value={worker()}
+              onInput={(event) => {
+                setWorker(event.currentTarget.value)
+                updateVoiceSettings({ worker: event.currentTarget.value })
+              }}
+            />
+            <Button size="small" variant="ghost" onClick={() => void refresh()}>
+              {language.t("settings.voice.worker.refresh")}
+            </Button>
+          </div>
+        </SettingsRow>
+
+        <Show when={unreachable()}>
+          <SettingsRow
+            title={language.t("settings.voice.packs.unreachable")}
+            description={language.t("settings.voice.worker.description")}
+          >
+            <span />
+          </SettingsRow>
+        </Show>
+
         <SettingsRow
           title={language.t("settings.voice.engine.title")}
           description={language.t("settings.voice.engine.description")}
@@ -93,26 +198,33 @@ export const SettingsVoice: Component = () => {
           </div>
         </div>
 
-        <For each={languages}>
-          {(item) => (
-            <SettingsRow
-              title={item.label}
-              description={
-                pickVoice(item.id)
-                  ? language.t("settings.voice.packs.installed")
-                  : language.t("settings.voice.packs.serverRequired")
-              }
-            >
-              {pickVoice(item.id) ? (
-                <span class="text-12-regular text-v2-text-text-muted">✓</span>
-              ) : (
-                <Button size="small" variant="ghost" disabled>
-                  {language.t("settings.voice.packs.download")}
-                </Button>
+        <Show
+          when={packs().length > 0}
+          fallback={
+            <For each={languages}>
+              {(item) => (
+                <SettingsRow
+                  title={item.label}
+                  description={
+                    pickVoice(item.id)
+                      ? language.t("settings.voice.packs.installed")
+                      : language.t("settings.voice.packs.serverRequired")
+                  }
+                >
+                  {pickVoice(item.id) ? <span class="text-12-regular text-v2-text-text-muted">✓</span> : <span />}
+                </SettingsRow>
               )}
-            </SettingsRow>
-          )}
-        </For>
+            </For>
+          }
+        >
+          <For each={packs()}>
+            {(pack) => (
+              <SettingsRow title={pack.name} description={`${megabytes(pack.size)} · ${pack.license}`}>
+                {packState(pack)}
+              </SettingsRow>
+            )}
+          </For>
+        </Show>
       </div>
     </>
   )
