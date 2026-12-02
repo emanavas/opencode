@@ -168,6 +168,9 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       const compose = (text: string) => (prefix ? `${prefix} ${text}` : text)
       let peak = 0
       let heard = false
+      let frames = 0
+      let sent = 0
+      let maxRms = 0
 
       socket.onmessage = (event) => {
         const data = JSON.parse(String(event.data)) as { type: string; text?: string; error?: string }
@@ -222,6 +225,14 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff
         }
         socket.send(pcm.buffer)
+        sent += pcm.byteLength
+        frames += 1
+        if (frames % 4 === 0) {
+          const rms = Math.sqrt(pcm.reduce((total, sample) => total + (sample / 32768) ** 2, 0) / pcm.length)
+          maxRms = Math.max(maxRms, rms)
+          console.log(`[voice] rms=${rms.toFixed(4)} bytes=${sent} heard=${heard}`)
+          if (!heard) setInterim(`${language.t("voice.dictate.listening")} ${Math.round(rms * 100)}%`)
+        }
       }
 
       audio = { context, source, processor }
@@ -230,7 +241,7 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
 
       // A silent track (desktop app, denied OS permission) would otherwise listen forever.
       setTimeout(() => {
-        if (heard || peak > 0.01) return
+        if (heard || maxRms > 0.005) return
         showToast({ title: language.t("voice.dictate.noAudio"), variant: "error" })
         stopRecording()
         setDictating(false)
