@@ -69,6 +69,13 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
     | { context: AudioContext; source: MediaStreamAudioSourceNode; processor: ScriptProcessorNode }
     | undefined
 
+  const pending: Int16Array<ArrayBuffer>[] = []
+  const flush = (target: WebSocket) => {
+    while (pending.length && target.readyState === WebSocket.OPEN) {
+      target.send(pending.shift()!)
+    }
+  }
+
   const stopRecording = () => {
     recorder?.stop()
     socket?.close()
@@ -151,19 +158,47 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         context = new AudioContext()
       }
       await context.resume()
+      console.log("[voice] ctx", context.state, "rate", context.sampleRate, "tracks", stream.getAudioTracks().map((track) => `${track.label}:${track.muted}:${track.readyState}`).join("|"))
       const source = context.createMediaStreamSource(stream)
-      const processor = context.createScriptProcessor(4096, 1, 1)
+      const workletUrl = URL.createObjectURL(
+        new Blob(
+          [
+            `class CaptureProcessor extends AudioWorkletProcessor {
+              process(inputs) {
+                const input = inputs[0] && inputs[0][0]
+                if (input && input.length) {
+                  const copy = new Float32Array(input.length)
+                  copy.set(input)
+                  this.port.postMessage(copy, [copy.buffer])
+                }
+                return true
+              }
+            }
+            registerProcessor("voice-capture", CaptureProcessor)`,
+          ],
+          { type: "application/javascript" },
+        ),
+      )
+      await context.audioWorklet.addModule(workletUrl)
+      const worklet = new AudioWorkletNode(context, "voice-capture", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+      })
       const gain = context.createGain()
       gain.gain.value = 0
-      source.connect(processor)
-      processor.connect(gain)
+      source.connect(worklet)
+      worklet.connect(gain)
       gain.connect(context.destination)
 
       const scheme = location.protocol === "https:" ? "wss" : "ws"
       const url = `${scheme}://${location.host}/stream/?lang=${encodeURIComponent(voiceSettings().lang)}`
       socket = new WebSocket(url)
       socket.binaryType = "arraybuffer"
-      socket.onopen = () => console.log("[voice] ws open")
+      socket.onopen = () => {
+        console.log("[voice] ws open")
+        if (socket) flush(socket)
+      }
       socket.onclose = (event) => console.log("[voice] ws closed", event.code, event.reason)
 
       const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
@@ -175,6 +210,7 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       let frames = 0
       let sent = 0
       let maxRms = 0
+
 
       socket.onmessage = (event) => {
         const data = JSON.parse(String(event.data)) as { type: string; text?: string; error?: string }
@@ -213,8 +249,9 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         setInterim("")
       }
 
-      processor.onaudioprocess = (event) => {
-        const input = event.inputBuffer.getChannelData(0)
+      worklet.port.onmessage = (event) => {
+        if (frames === 0) console.log("[voice] first frame", event.data.length)
+        const input = event.data as Float32Array
         const ratio = context.sampleRate / 16000
         const length = Math.max(1, Math.floor(input.length / ratio))
         const pcm = new Int16Array(length)
@@ -234,12 +271,16 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           console.log(`[voice] state=${socket?.readyState} rms=${rms.toFixed(4)} bytes=${sent} heard=${heard}`)
           if (!heard) setInterim(`${language.t("voice.dictate.listening")} ${Math.round(rms * 100)}%`)
         }
-        if (socket?.readyState !== WebSocket.OPEN) return
-        socket.send(pcm.buffer)
-        sent += pcm.byteLength
+        if (socket?.readyState === WebSocket.OPEN) {
+          if (socket) flush(socket)
+          socket.send(pcm)
+          sent += pcm.byteLength
+        } else {
+          if (pending.length < 200) pending.push(pcm)
+        }
       }
 
-      audio = { context, source, processor }
+      audio = { context, source, processor: worklet as unknown as ScriptProcessorNode }
       setDictating(true)
       setInterim(language.t("voice.dictate.listening"))
 
@@ -313,11 +354,24 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const toggleDictation = () => {
     if (dictating()) {
       recognition?.stop()
-      if (socket?.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: "stop" }))
+      if (socket && socket.readyState !== WebSocket.CLOSED) {
         audio?.processor.disconnect()
         audio?.source.disconnect()
         stream?.getTracks().forEach((track) => track.stop())
+
+        if (socket.readyState === WebSocket.OPEN) {
+          if (socket) flush(socket)
+          socket.send(JSON.stringify({ type: "stop" }))
+        } else {
+          // The socket may still be opening: keep the audio and stop once it opens.
+          const current = socket
+          const previous = current.onopen
+          current.onopen = () => {
+            previous?.call(current, new Event("open"))
+            flush(current)
+            current.send(JSON.stringify({ type: "stop" }))
+          }
+        }
         setInterim(language.t("voice.dictate.transcribing"))
         return
       }

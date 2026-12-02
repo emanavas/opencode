@@ -13,7 +13,7 @@ const defaults = (): VoiceSettings => ({
   auto: false,
   lang: typeof navigator === "undefined" ? "en-US" : navigator.language || "en-US",
   rate: 1,
-  worker: "",
+  worker: "/voice",
 })
 
 const load = (): VoiceSettings => {
@@ -31,7 +31,7 @@ const load = (): VoiceSettings => {
       auto: typeof parsed.auto === "boolean" ? parsed.auto : fallback.auto,
       lang: typeof parsed.lang === "string" && parsed.lang ? parsed.lang : fallback.lang,
       rate: typeof parsed.rate === "number" && parsed.rate > 0 ? parsed.rate : fallback.rate,
-      worker: typeof parsed.worker === "string" ? parsed.worker : fallback.worker,
+      worker: typeof parsed.worker === "string" && parsed.worker ? parsed.worker : fallback.worker,
     }
   } catch {
     return fallback
