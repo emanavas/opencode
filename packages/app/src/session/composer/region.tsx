@@ -653,7 +653,7 @@ export function ActiveSessionComposerRegion(props: {
           fallback={
             // The container for the composer's `cqw` caps: only the composer re-evaluates as a panel beside it
             // animates the chat's width.
-            <div class="@container">
+            <div class="@container relative">
               <Show
                 when={!freeLimit.active()}
                 fallback={

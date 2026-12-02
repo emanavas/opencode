@@ -60,7 +60,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
     platform.platform === "desktop" && import.meta.env.VITE_OPENCODE_CHANNEL !== "prod" && state.enabled
 
   const [dictating, setDictating] = createSignal(false)
-  const [interim, setInterim] = createSignal("")
   let recognition: ReturnType<typeof dictate> | undefined
   let recorder: MediaRecorder | undefined
   let stream: MediaStream | undefined
@@ -216,7 +215,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         const data = JSON.parse(String(event.data)) as { type: string; text?: string; error?: string }
         if (data.type === "partial" && data.text) {
           heard = true
-          setInterim(data.text)
           if (plain) replaceComposer(compose(data.text))
           return
         }
@@ -224,7 +222,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           showToast({ title: data.error, variant: "error" })
           stopRecording()
           setDictating(false)
-          setInterim("")
           return
         }
         if (data.type === "final") {
@@ -234,7 +231,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
             else insert(text)
           }
           setDictating(false)
-          setInterim("")
           stopRecording()
         }
       }
@@ -246,7 +242,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         })
         stopRecording()
         setDictating(false)
-        setInterim("")
       }
 
       worklet.port.onmessage = (event) => {
@@ -269,7 +264,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           const rms = Math.sqrt(pcm.reduce((total, sample) => total + (sample / 32768) ** 2, 0) / pcm.length)
           maxRms = Math.max(maxRms, rms)
           console.log(`[voice] state=${socket?.readyState} rms=${rms.toFixed(4)} bytes=${sent} heard=${heard}`)
-          if (!heard) setInterim(`${language.t("voice.dictate.listening")} ${Math.round(rms * 100)}%`)
         }
         if (socket?.readyState === WebSocket.OPEN) {
           if (socket) flush(socket)
@@ -282,7 +276,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
 
       audio = { context, source, processor: worklet as unknown as ScriptProcessorNode }
       setDictating(true)
-      setInterim(language.t("voice.dictate.listening"))
 
       // A silent track (desktop app, denied OS permission) would otherwise listen forever.
       setTimeout(() => {
@@ -290,11 +283,9 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         showToast({ title: language.t("voice.dictate.noAudio"), variant: "error" })
         stopRecording()
         setDictating(false)
-        setInterim("")
       }, 4000)
     } catch (error) {
       const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-      setInterim(`${language.t("voice.dictate.permission")} (${message})`)
       showToast({ title: `${language.t("voice.dictate.permission")} (${message})`, variant: "error" })
       stopRecording()
       setDictating(false)
@@ -312,7 +303,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       }
       recorder.onstop = async () => {
         setDictating(false)
-        setInterim(language.t("voice.dictate.transcribing"))
         try {
           const wav = await toWav(new Blob(chunks, { type: recorder?.mimeType || "audio/webm" }))
           const response = await fetch(`${workerUrl()}/transcribe?lang=${encodeURIComponent(voiceSettings().lang)}`, {
@@ -326,12 +316,10 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         } catch (error) {
           showToast({ title: String(error), variant: "error" })
         } finally {
-          setInterim("")
         }
       }
       recorder.start()
       setDictating(true)
-      setInterim(language.t("voice.dictate.listening"))
     } catch {
       showToast({ title: language.t("voice.dictate.permission"), variant: "error" })
     }
@@ -372,12 +360,10 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
             current.send(JSON.stringify({ type: "stop" }))
           }
         }
-        setInterim(language.t("voice.dictate.transcribing"))
         return
       }
       stopRecording()
       setDictating(false)
-      setInterim("")
       return
     }
 
@@ -398,11 +384,9 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
 
     recognition = dictate({
       onText: insert,
-      onInterim: setInterim,
       onState: (next) => setDictating(next === "listening"),
       onError: (error) => {
         setDictating(false)
-        setInterim("")
         if (error === "not-allowed" || error === "service-not-allowed")
           showToast({ title: language.t("voice.dictate.permission"), variant: "error" })
       },
@@ -426,14 +410,13 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       {props.children}
       <Show when={dictationSupported()}>
         <div class="voice-dictate-action">
-          <Button
+          <IconButton
             size="small"
-            variant={dictating() ? "contrast" : "ghost"}
+            variant={dictating() ? "contrast" : "ghost-muted"}
+            icon={<Icon name={dictating() ? "stop" : "outline-audio"} />}
             onClick={toggleDictation}
             aria-label={language.t(dictating() ? "voice.dictate.stop" : "voice.dictate")}
-          >
-            {dictating() ? interim() || language.t("voice.dictate.listening") : language.t("voice.dictate")}
-          </Button>
+          />
         </div>
       </Show>
       <Show when={enabled() && props.session && voice.view().canStart}>
