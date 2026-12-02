@@ -62,12 +62,35 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   let recognition: ReturnType<typeof dictate> | undefined
   let recorder: MediaRecorder | undefined
   let stream: MediaStream | undefined
+  let socket: WebSocket | undefined
+  let audio:
+    | { context: AudioContext; source: MediaStreamAudioSourceNode; processor: ScriptProcessorNode }
+    | undefined
 
   const stopRecording = () => {
     recorder?.stop()
+    socket?.close()
+    audio?.processor.disconnect()
+    audio?.source.disconnect()
+    void audio?.context.close()
     stream?.getTracks().forEach((track) => track.stop())
     recorder = undefined
     stream = undefined
+    socket = undefined
+    audio = undefined
+  }
+
+  const replaceComposer = (text: string) => {
+    const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
+    if (!editor) return
+    editor.focus()
+    const selection = window.getSelection()
+    if (!selection) return
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.execCommand("insertText", false, text)
   }
 
   onCleanup(() => {
@@ -105,6 +128,83 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       view.setInt16(44 + index * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true)
     }
     return new Blob([buffer], { type: "audio/wav" })
+  }
+
+  /** Streaming dictation: Vosk partials in the composer, Whisper final on stop. */
+  const startStreamingDictation = async () => {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const context = new AudioContext({ sampleRate: 16000 })
+      await context.resume()
+      const source = context.createMediaStreamSource(stream)
+      const processor = context.createScriptProcessor(4096, 1, 1)
+      const gain = context.createGain()
+      gain.gain.value = 0
+      source.connect(processor)
+      processor.connect(gain)
+      gain.connect(context.destination)
+
+      const scheme = location.protocol === "https:" ? "wss" : "ws"
+      const url = `${scheme}://${location.host}/stream/?lang=${encodeURIComponent(voiceSettings().lang)}`
+      socket = new WebSocket(url)
+      socket.binaryType = "arraybuffer"
+
+      const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
+      const plain = !editor?.querySelector("[data-mention], img")
+      const prefix = plain ? (editor?.innerText ?? "").trim() : ""
+      const compose = (text: string) => (prefix ? `${prefix} ${text}` : text)
+
+      socket.onmessage = (event) => {
+        const data = JSON.parse(String(event.data)) as { type: string; text?: string; error?: string }
+        if (data.type === "partial" && data.text) {
+          setInterim(data.text)
+          if (plain) replaceComposer(compose(data.text))
+          return
+        }
+        if (data.type === "error" && data.error) {
+          showToast({ title: data.error, variant: "error" })
+          stopRecording()
+          setDictating(false)
+          setInterim("")
+          return
+        }
+        if (data.type === "final") {
+          const text = data.text ?? ""
+          if (text) {
+            if (plain) replaceComposer(compose(text))
+            else insert(text)
+          }
+          setDictating(false)
+          setInterim("")
+          stopRecording()
+        }
+      }
+
+      socket.onerror = () => {
+        showToast({ title: language.t("voice.dictate.unsupported"), variant: "error" })
+        stopRecording()
+        setDictating(false)
+        setInterim("")
+      }
+
+      processor.onaudioprocess = (event) => {
+        if (socket?.readyState !== WebSocket.OPEN) return
+        const input = event.inputBuffer.getChannelData(0)
+        const pcm = new Int16Array(input.length)
+        for (let index = 0; index < input.length; index++) {
+          const sample = Math.max(-1, Math.min(1, input[index]))
+          pcm[index] = sample < 0 ? sample * 0x8000 : sample * 0x7fff
+        }
+        socket.send(pcm.buffer)
+      }
+
+      audio = { context, source, processor }
+      setDictating(true)
+      setInterim(language.t("voice.dictate.listening"))
+    } catch {
+      showToast({ title: language.t("voice.dictate.permission"), variant: "error" })
+      stopRecording()
+    }
   }
 
   /** Server dictation: records, sends WAV to the worker and inserts the transcript. */
@@ -160,9 +260,22 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const toggleDictation = () => {
     if (dictating()) {
       recognition?.stop()
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "stop" }))
+        audio?.processor.disconnect()
+        audio?.source.disconnect()
+        stream?.getTracks().forEach((track) => track.stop())
+        setInterim(language.t("voice.dictate.transcribing"))
+        return
+      }
       stopRecording()
       setDictating(false)
       setInterim("")
+      return
+    }
+
+    if (workerUrl() && typeof WebSocket !== "undefined" && location.protocol === "https:") {
+      void startStreamingDictation()
       return
     }
 
