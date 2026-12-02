@@ -715,6 +715,9 @@ export function createComposerEditor(input: {
       editor = element
       input.onEditor?.(element)
     },
+    setDraftText(value: string) {
+      draft.setText(value)
+    },
     restoreCaret() {
       if (editor) setCursorPosition(editor, draft.state.cursor ?? promptLength(draft.state.prompt))
     },

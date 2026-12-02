@@ -46,7 +46,7 @@ const PanelState = Persistence.struct({
   expanded: Schema.Boolean,
 })
 
-export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefined }>) {
+export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefined; setDraft?: (text: string) => void }>) {
   const voice = useVoice()
   const server = useServer()
   const language = useLanguage()
@@ -81,6 +81,10 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   }
 
   const replaceComposer = (text: string) => {
+    if (props.setDraft) {
+      props.setDraft(text)
+      return
+    }
     const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
     if (!editor) return
     if (editor.innerText.trim() === text.trim()) return

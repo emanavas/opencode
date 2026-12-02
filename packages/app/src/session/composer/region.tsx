@@ -663,7 +663,10 @@ export function ActiveSessionComposerRegion(props: {
                   />
                 }
               >
-                <VoiceComposer session={props.session.data.info()}>
+                <VoiceComposer
+                  session={props.session.data.info()}
+                  setDraft={(text) => props.model.composer.setDraftText(text)}
+                >
                   <Composer
                     model={props.model.composer}
                     borderUnderlay
