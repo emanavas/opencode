@@ -46,6 +46,8 @@ const PanelState = Persistence.struct({
   expanded: Schema.Boolean,
 })
 
+console.log("[voice] build v12 loaded")
+
 export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefined; setDraft?: (text: string) => void }>) {
   const voice = useVoice()
   const server = useServer()

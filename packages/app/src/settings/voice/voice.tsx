@@ -34,7 +34,7 @@ const languages = [
 
 const rates = [0.8, 1, 1.2, 1.5].map((value) => ({ id: String(value), label: `${value}×` }))
 
-const VOICE_BUILD = "v9"
+const VOICE_BUILD = "v12"
 
 const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`
 
