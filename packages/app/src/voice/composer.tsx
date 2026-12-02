@@ -46,7 +46,7 @@ const PanelState = Persistence.struct({
   expanded: Schema.Boolean,
 })
 
-console.log("[voice] build v12 loaded")
+console.log("[voice] build v13 loaded")
 
 export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefined; setDraft?: (text: string) => void }>) {
   const voice = useVoice()
@@ -163,6 +163,8 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       const url = `${scheme}://${location.host}/stream/?lang=${encodeURIComponent(voiceSettings().lang)}`
       socket = new WebSocket(url)
       socket.binaryType = "arraybuffer"
+      socket.onopen = () => console.log("[voice] ws open")
+      socket.onclose = (event) => console.log("[voice] ws closed", event.code, event.reason)
 
       const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
       const plain = !editor?.querySelector("[data-mention], img")
@@ -212,7 +214,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       }
 
       processor.onaudioprocess = (event) => {
-        if (socket?.readyState !== WebSocket.OPEN) return
         const input = event.inputBuffer.getChannelData(0)
         const ratio = context.sampleRate / 16000
         const length = Math.max(1, Math.floor(input.length / ratio))
@@ -226,15 +227,16 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           peak = Math.max(peak, Math.abs(value))
           pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff
         }
-        socket.send(pcm.buffer)
-        sent += pcm.byteLength
         frames += 1
         if (frames % 4 === 0) {
           const rms = Math.sqrt(pcm.reduce((total, sample) => total + (sample / 32768) ** 2, 0) / pcm.length)
           maxRms = Math.max(maxRms, rms)
-          console.log(`[voice] rms=${rms.toFixed(4)} bytes=${sent} heard=${heard}`)
+          console.log(`[voice] state=${socket?.readyState} rms=${rms.toFixed(4)} bytes=${sent} heard=${heard}`)
           if (!heard) setInterim(`${language.t("voice.dictate.listening")} ${Math.round(rms * 100)}%`)
         }
+        if (socket?.readyState !== WebSocket.OPEN) return
+        socket.send(pcm.buffer)
+        sent += pcm.byteLength
       }
 
       audio = { context, source, processor }
