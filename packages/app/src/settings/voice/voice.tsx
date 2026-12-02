@@ -5,7 +5,7 @@ import { Switch } from "@opencode/ui/switch"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { SettingsRow } from "@/settings/row"
-import { pickVoice, speechSupported, updateVoiceSettings, voiceSettings } from "@opencode/session-ui/voice"
+import { pickVoice, serverSpeechAvailable, speechSupported, updateVoiceSettings, voiceSettings } from "@opencode/session-ui/voice"
 import "@/settings/settings.css"
 
 type PackInfo = {
@@ -150,7 +150,13 @@ export const SettingsVoice: Component = () => {
           description={language.t("settings.voice.engine.description")}
         >
           <span class="text-12-regular text-v2-text-text-muted">
-            {language.t(speechSupported() ? "settings.voice.engine.device" : "settings.voice.engine.unavailable")}
+            {language.t(
+              serverSpeechAvailable()
+                ? "settings.voice.engine.server"
+                : speechSupported()
+                  ? "settings.voice.engine.device"
+                  : "settings.voice.engine.unavailable",
+            )}
           </span>
         </SettingsRow>
 

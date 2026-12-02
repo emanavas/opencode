@@ -56,7 +56,25 @@ export function updateVoiceSettings(patch: Partial<VoiceSettings>) {
 }
 
 export function speechSupported() {
-  return typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined"
+  if (typeof window === "undefined") return false
+  return serverSpeechAvailable() || typeof speechSynthesis !== "undefined"
+}
+
+/** Resolves a worker path, or undefined when a relative worker cannot be reached from this page. */
+export function workerEndpoint(path: string) {
+  const worker = settings().worker.trim().replace(/\/+$/, "")
+
+  if (!worker) return undefined
+  if (/^https?:\/\//i.test(worker)) return `${worker}${path}`
+  if (typeof location === "undefined") return undefined
+  if (location.protocol !== "http:" && location.protocol !== "https:") return undefined
+
+  return `${worker}${path}`
+}
+
+/** True when read-aloud should use the server packs instead of the browser voice. */
+export function serverSpeechAvailable() {
+  return workerEndpoint("/speak") !== undefined
 }
 
 export function dictationSupported() {
@@ -66,7 +84,7 @@ export function dictationSupported() {
 }
 
 export function pickVoice(lang: string) {
-  if (!speechSupported()) return undefined
+  if (typeof speechSynthesis === "undefined") return undefined
   const voices = speechSynthesis.getVoices()
   const lower = lang.toLowerCase()
   const base = lower.split("-")[0]
@@ -151,17 +169,79 @@ export function splitSentences(text: string, limit = 220) {
   return chunks
 }
 
+let player: HTMLAudioElement | undefined
+let speech = 0
+
 export function stopSpeaking() {
-  if (!speechSupported()) return
-  speechSynthesis.cancel()
+  speech += 1
+  player?.pause()
+  player = undefined
+  if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel()
+}
+
+function playChunk(url: string, rate: number, token: number) {
+  return new Promise<void>((resolve) => {
+    if (token !== speech) {
+      URL.revokeObjectURL(url)
+      resolve()
+      return
+    }
+
+    const element = new Audio(url)
+    element.playbackRate = rate
+    player = element
+    const done = () => {
+      URL.revokeObjectURL(url)
+      if (player === element) player = undefined
+      resolve()
+    }
+
+    element.onended = done
+    element.onerror = done
+    void element.play().catch(done)
+  })
+}
+
+/** Reads each sentence from the server packs so every client shares the same voices. */
+async function speakWithWorker(chunks: string[], lang: string, rate: number, token: number) {
+  for (const chunk of chunks) {
+    if (token !== speech) return
+    const endpoint = workerEndpoint("/speak")
+
+    if (!endpoint) return
+
+    let response: Response
+
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: chunk, lang }),
+      })
+    } catch {
+      return
+    }
+
+    if (!response.ok || token !== speech) return
+    const blob = await response.blob()
+
+    if (token !== speech) return
+    await playChunk(URL.createObjectURL(blob), rate, token)
+  }
 }
 
 export function speak(text: string, lang = settings().lang, rate = settings().rate) {
-  if (!speechSupported()) return false
   const chunks = splitSentences(text)
 
   if (!chunks.length) return false
-  speechSynthesis.cancel()
+  stopSpeaking()
+
+  if (serverSpeechAvailable()) {
+    void speakWithWorker(chunks, lang, rate, speech)
+    return true
+  }
+
+  if (!speechSupported()) return false
   const voice = pickVoice(lang)
 
   for (const chunk of chunks) {

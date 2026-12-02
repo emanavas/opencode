@@ -9,12 +9,13 @@ import { createEffect, createSignal, For, onCleanup, onMount, Show, untrack, typ
 import { createStore } from "solid-js/store"
 import type { SessionInfo } from "@opencode/client/promise"
 import { useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import en from "@/runtime/i18n/en"
-import { dictate, dictationSupported, voiceSettings } from "@opencode/session-ui/voice"
+import { dictate, dictationSupported, updateVoiceSettings, voiceSettings } from "@opencode/session-ui/voice"
 import { showToast } from "@/shell/notifications/toast"
 import { useVoice } from "./context"
 import {
@@ -78,6 +79,15 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const enabled = () =>
     platform.platform === "desktop" && import.meta.env.VITE_OPENCODE_CHANNEL !== "prod" && state.enabled
 
+  // The desktop renderer is oc://, where a relative /voice cannot resolve. Borrow the server it is connected to.
+  onMount(() => {
+    if (location.protocol === "http:" || location.protocol === "https:") return
+    const worker = voiceSettings().worker.trim()
+    if (!worker.startsWith("/")) return
+    const base = (ServerConnection.http(server.conn)?.url ?? "").trim().replace(/\/+$/, "")
+    if (base) updateVoiceSettings({ worker: `${base}${worker}` })
+  })
+
   const [dictating, setDictating] = createSignal(false)
   let recognition: ReturnType<typeof dictate> | undefined
   let recorder: MediaRecorder | undefined
@@ -132,7 +142,28 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
     stopRecording()
   })
 
-  const workerUrl = () => voiceSettings().worker.trim().replace(/\/+$/, "")
+  const workerUrl = () => {
+    const worker = voiceSettings().worker.trim().replace(/\/+$/, "")
+    if (!worker) return ""
+    // The desktop renderer lives on oc://, where a relative /voice cannot resolve; it needs the server URL.
+    if (/^https?:\/\//i.test(worker)) return worker
+    if (location.protocol === "http:" || location.protocol === "https:") return worker
+    return ""
+  }
+
+  /** wss://<worker host>/stream/, derived from the configured worker so the desktop app can stream too. */
+  const streamUrl = () => {
+    const worker = voiceSettings().worker.trim().replace(/\/+$/, "")
+    const absolute = /^https?:\/\//i.test(worker)
+    if (!absolute && location.protocol !== "http:" && location.protocol !== "https:") return undefined
+    const origin = absolute ? new URL(worker).origin : location.origin
+    const url = new URL("/stream/", origin)
+    url.protocol = origin.startsWith("https:") ? "wss:" : "ws:"
+    // A secure page (https or oc://) cannot open a plain ws:// socket.
+    if (url.protocol === "ws:" && location.protocol !== "http:") return undefined
+    url.searchParams.set("lang", voiceSettings().lang)
+    return url.toString()
+  }
 
   const toWav = async (blob: Blob) => {
     const context = new AudioContext()
@@ -209,15 +240,15 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       worklet.connect(gain)
       gain.connect(context.destination)
 
-      const scheme = location.protocol === "https:" ? "wss" : "ws"
-      const url = `${scheme}://${location.host}/stream/?lang=${encodeURIComponent(voiceSettings().lang)}`
+      const url = streamUrl()
+      if (!url) throw new Error("streaming is unavailable")
       socket = new WebSocket(url)
       socket.binaryType = "arraybuffer"
       socket.onopen = () => {
-        console.log("[voice] ws open")
+        console.log(`[voice] t=${(performance.now() / 1000).toFixed(1)} ws open q=${pending.length}`)
         if (socket) flush(socket)
       }
-      socket.onclose = (event) => console.log("[voice] ws closed", event.code, event.reason)
+      socket.onclose = (event) => console.log(`[voice] t=${(performance.now() / 1000).toFixed(1)} ws closed`, event.code, event.reason)
 
       const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
       const plain = !editor?.querySelector("[data-mention], img")
@@ -238,9 +269,14 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           return
         }
         if (data.type === "error" && data.error) {
-          showToast({ title: data.error, variant: "error" })
           stopRecording()
           setDictating(false)
+          // No Vosk model for this language: record once and transcribe the whole clip instead.
+          if (data.error.includes("streaming model")) {
+            void startServerDictation()
+            return
+          }
+          showToast({ title: data.error, variant: "error" })
           return
         }
         if (data.type === "final") {
@@ -282,7 +318,6 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         if (frames % 4 === 0) {
           const rms = Math.sqrt(pcm.reduce((total, sample) => total + (sample / 32768) ** 2, 0) / pcm.length)
           maxRms = Math.max(maxRms, rms)
-          console.log(`[voice] state=${socket?.readyState} rms=${rms.toFixed(4)} bytes=${sent} heard=${heard}`)
         }
         if (socket?.readyState === WebSocket.OPEN) {
           if (socket) flush(socket)
@@ -296,13 +331,14 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       audio = { context, source, processor: worklet as unknown as ScriptProcessorNode }
       setDictating(true)
 
-      // A silent track (desktop app, denied OS permission) would otherwise listen forever.
+      // A silent track (denied OS permission) would otherwise listen forever. Allow slow starts.
       setTimeout(() => {
-        if (heard || maxRms > 0.005) return
+        if (heard || maxRms > 0.002) return
+        console.log(`[voice] t=${(performance.now() / 1000).toFixed(1)} watchdog silent peak=${maxRms.toFixed(4)}`)
         showToast({ title: language.t("voice.dictate.noAudio"), variant: "error" })
         stopRecording()
         setDictating(false)
-      }, 4000)
+      }, 8000)
     } catch (error) {
       const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
       showToast({ title: `${language.t("voice.dictate.permission")} (${message})`, variant: "error" })
@@ -386,17 +422,17 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       return
     }
 
-    if (navigator.userAgent.includes("Electron")) {
+    if (!workerUrl()) {
       showToast({ title: language.t("voice.dictate.electron"), variant: "error" })
       return
     }
 
-    if (workerUrl() && typeof WebSocket !== "undefined" && location.protocol === "https:") {
+    if (streamUrl() && typeof WebSocket !== "undefined") {
       void startStreamingDictation()
       return
     }
 
-    if (workerUrl() && typeof MediaRecorder !== "undefined") {
+    if (typeof MediaRecorder !== "undefined") {
       void startServerDictation()
       return
     }

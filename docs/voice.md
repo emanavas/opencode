@@ -19,7 +19,7 @@ No OpenAI, xAI or Gemini key is required. The browser never sends audio to the m
 ## What this branch adds
 
 1. **Streaming dictation**: a microphone button next to Send. Partial text replaces itself in the draft, never appends duplicates.
-2. **Read aloud**: an audio action on each assistant text part, plus auto-read when a reply finishes.
+2. **Read aloud from the server packs**: an audio action on each assistant text part, plus auto-read when a reply finishes. The browser voice is only a fallback when no worker is configured.
 3. **Voice settings**: worker URL, language, speech rate, auto-read and language packs.
 4. **A local voice worker** ([opencode-voice-local](https://github.com/emanavas/opencode-voice-local)) with downloadable packs: Vosk for partials, Whisper or Hex/Parakeet for the final pass, and Piper for speech synthesis.
 
@@ -43,13 +43,15 @@ OpenCode server (NAS)                ▼
 
 The UI writes the draft through the composer model, not by editing the DOM, so partial updates are atomic and do not fight the IME.
 
+Read aloud calls `/voice/speak` sentence by sentence, so audio starts after the first sentence instead of waiting for the whole reply.
+
 ## Settings
 
 `Settings → Voice & audio`:
 
 | Setting | Meaning |
 | --- | --- |
-| Worker | Worker URL. `/voice` works out of the box when the worker is proxied next to the app. |
+| Worker | Worker URL. `/voice` works out of the box when the worker is proxied next to the app. The desktop app needs the absolute URL, e.g. `https://your-server/voice`. |
 | Engine | Device (browser) or server worker. |
 | Language | Dictation and read-aloud locale. |
 | Read replies automatically | Speak each final response once. |
@@ -67,8 +69,9 @@ The worker generates its catalog from real Hugging Face metadata: the LFS oid is
 ## Privacy and security
 
 - Audio goes to your own server only. It never reaches the model provider.
+- Read aloud also fetches audio from your own worker, so replies are not sent to a cloud TTS.
 - The streaming worker buffers PCM in memory, capped at 120 seconds, and clears it after the final pass.
-- The web UI requires HTTPS and microphone permission. The desktop app should use Hex, since Electron may not grant microphone access to the embedded page.
+- The web UI requires HTTPS and microphone permission. The desktop app already allows audio capture for its own renderer, but it must be built from this branch and pointed at an absolute worker URL.
 - Pack downloads are SHA-256 verified.
 
 ## Verification
@@ -76,7 +79,16 @@ The worker generates its catalog from real Hugging Face metadata: the LFS oid is
 - Typecheck: 2,569 files, no errors.
 - Unit tests for sentence chunking and pack install/hash validation: 6 passing.
 - Real audio round trip on the NAS: Piper generates Spanish WAV, Whisper/Hex transcribes it back with the same words.
-- End-to-end with Chromium's fake microphone: partial text grows without duplication, and the final pass replaces it with punctuated text.
+- End-to-end with a real Piper clip as the microphone input: partial text replaces itself without duplication, and the final pass replaces it with punctuated text.
+
+```text
+hola esto es
+hola esto es una prueba de
+hola esto es una prueba de dictado en tiempo
+hola esto es una prueba de dictado en tiempo real
+```
+
+- Read aloud issues `POST /voice/speak` with the configured worker, not the browser voice.
 
 ## Screenshots
 
@@ -95,8 +107,17 @@ Worker, language, auto-read and the language pack catalog with installed state.
 ## Limitations
 
 - No TUI support.
-- Streaming partials currently use a Spanish Vosk model; other languages use the same worker but need their own streaming pack.
-- Electron does not reliably grant microphone access to the embedded page; use Hex on desktop.
+- Streaming partials currently use a Spanish Vosk model. Other languages still dictate: the UI falls back to recording the clip and transcribing it with Whisper.
+- The desktop app ships its own copy of the UI, so the official build does not include this feature. Build the desktop app from this branch and set the absolute worker URL.
+
+## Desktop
+
+The desktop app renders the same UI, so nothing extra is needed code-wise. Two things matter:
+
+- Build the desktop app from this branch; the official installer bundles its own UI.
+- Set **Worker** to the absolute server URL (`https://your-server/voice`). The renderer runs on `oc://`, where a relative `/voice` cannot resolve.
+
+When the worker is absolute, dictation streams over `wss://your-server/stream/` and read aloud plays the installed packs. Without it, dictation falls back to the browser engine and read aloud uses the system voice.
 
 ## Try it
 
