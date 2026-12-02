@@ -83,14 +83,17 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const replaceComposer = (text: string) => {
     const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
     if (!editor) return
+    if (editor.innerText.trim() === text.trim()) return
     editor.focus()
+    editor.textContent = text
+    editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }))
     const selection = window.getSelection()
     if (!selection) return
     const range = document.createRange()
     range.selectNodeContents(editor)
+    range.collapse(false)
     selection.removeAllRanges()
     selection.addRange(range)
-    document.execCommand("insertText", false, text)
   }
 
   onCleanup(() => {
