@@ -14,7 +14,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import en from "@/runtime/i18n/en"
-import { dictate, dictationSupported } from "@opencode/session-ui/voice"
+import { dictate, dictationSupported, voiceSettings } from "@opencode/session-ui/voice"
 import { showToast } from "@/shell/notifications/toast"
 import { useVoice } from "./context"
 import {
@@ -60,8 +60,88 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const [dictating, setDictating] = createSignal(false)
   const [interim, setInterim] = createSignal("")
   let recognition: ReturnType<typeof dictate> | undefined
+  let recorder: MediaRecorder | undefined
+  let stream: MediaStream | undefined
 
-  onCleanup(() => recognition?.stop())
+  const stopRecording = () => {
+    recorder?.stop()
+    stream?.getTracks().forEach((track) => track.stop())
+    recorder = undefined
+    stream = undefined
+  }
+
+  onCleanup(() => {
+    recognition?.stop()
+    stopRecording()
+  })
+
+  const workerUrl = () => voiceSettings().worker.trim().replace(/\/+$/, "")
+
+  const toWav = async (blob: Blob) => {
+    const context = new AudioContext()
+    const audio = await context.decodeAudioData(await blob.arrayBuffer())
+    await context.close()
+    const samples = audio.getChannelData(0)
+    const buffer = new ArrayBuffer(44 + samples.length * 2)
+    const view = new DataView(buffer)
+    const ascii = (offset: number, text: string) => {
+      for (let index = 0; index < text.length; index++) view.setUint8(offset + index, text.charCodeAt(index))
+    }
+    ascii(0, "RIFF")
+    view.setUint32(4, 36 + samples.length * 2, true)
+    ascii(8, "WAVE")
+    ascii(12, "fmt ")
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true)
+    view.setUint16(22, 1, true)
+    view.setUint32(24, audio.sampleRate, true)
+    view.setUint32(28, audio.sampleRate * 2, true)
+    view.setUint16(32, 2, true)
+    view.setUint16(34, 16, true)
+    ascii(36, "data")
+    view.setUint32(40, samples.length * 2, true)
+    for (let index = 0; index < samples.length; index++) {
+      const sample = Math.max(-1, Math.min(1, samples[index]))
+      view.setInt16(44 + index * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true)
+    }
+    return new Blob([buffer], { type: "audio/wav" })
+  }
+
+  /** Server dictation: records, sends WAV to the worker and inserts the transcript. */
+  const startServerDictation = async () => {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      recorder = new MediaRecorder(stream)
+      const chunks: Blob[] = []
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) chunks.push(event.data)
+      }
+      recorder.onstop = async () => {
+        setDictating(false)
+        setInterim(language.t("voice.dictate.transcribing"))
+        try {
+          const wav = await toWav(new Blob(chunks, { type: recorder?.mimeType || "audio/webm" }))
+          const response = await fetch(`${workerUrl()}/transcribe?lang=${encodeURIComponent(voiceSettings().lang)}`, {
+            method: "POST",
+            headers: { "content-type": "audio/wav" },
+            body: wav,
+          })
+          const body = (await response.json()) as { text?: string; error?: string }
+          if (body.text) insert(body.text)
+          else if (body.error) showToast({ title: body.error, variant: "error" })
+        } catch (error) {
+          showToast({ title: String(error), variant: "error" })
+        } finally {
+          setInterim("")
+        }
+      }
+      recorder.start()
+      setDictating(true)
+      setInterim(language.t("voice.dictate.listening"))
+    } catch {
+      showToast({ title: language.t("voice.dictate.permission"), variant: "error" })
+    }
+  }
 
   /** Appends the transcript to the draft; it never sends, so the user reviews it first. */
   const insert = (text: string) => {
@@ -80,8 +160,14 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const toggleDictation = () => {
     if (dictating()) {
       recognition?.stop()
+      stopRecording()
       setDictating(false)
       setInterim("")
+      return
+    }
+
+    if (workerUrl() && typeof MediaRecorder !== "undefined") {
+      void startServerDictation()
       return
     }
 

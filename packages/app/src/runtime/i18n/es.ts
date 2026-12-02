@@ -936,6 +936,7 @@ export const dict = {
   "voice.dictate": "Dictar",
   "voice.dictate.stop": "Detener dictado",
   "voice.dictate.listening": "Escuchando…",
+  "voice.dictate.transcribing": "Transcribiendo…",
   "voice.dictate.permission": "Permiso de micrófono denegado",
   "voice.dictate.unsupported": "El dictado no está disponible en este navegador",
   "voice.mute": "Silenciar",
