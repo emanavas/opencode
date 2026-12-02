@@ -937,6 +937,7 @@ export const dict = {
   "voice.dictate.stop": "Detener dictado",
   "voice.dictate.listening": "Escuchando…",
   "voice.dictate.transcribing": "Transcribiendo…",
+  "voice.dictate.noAudio": "No llega señal del micrófono. En la app de escritorio usa Hex, o abre la web en Chrome.",
   "voice.dictate.permission": "Permiso de micrófono denegado",
   "voice.dictate.unsupported": "El dictado no está disponible en este navegador",
   "voice.mute": "Silenciar",

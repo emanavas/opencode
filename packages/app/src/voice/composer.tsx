@@ -166,10 +166,13 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       const plain = !editor?.querySelector("[data-mention], img")
       const prefix = plain ? (editor?.innerText ?? "").trim() : ""
       const compose = (text: string) => (prefix ? `${prefix} ${text}` : text)
+      let peak = 0
+      let heard = false
 
       socket.onmessage = (event) => {
         const data = JSON.parse(String(event.data)) as { type: string; text?: string; error?: string }
         if (data.type === "partial" && data.text) {
+          heard = true
           setInterim(data.text)
           if (plain) replaceComposer(compose(data.text))
           return
@@ -215,6 +218,7 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           let sum = 0
           for (let sample = start; sample < end; sample++) sum += input[sample]
           const value = Math.max(-1, Math.min(1, sum / (end - start)))
+          peak = Math.max(peak, Math.abs(value))
           pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff
         }
         socket.send(pcm.buffer)
@@ -223,6 +227,15 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       audio = { context, source, processor }
       setDictating(true)
       setInterim(language.t("voice.dictate.listening"))
+
+      // A silent track (desktop app, denied OS permission) would otherwise listen forever.
+      setTimeout(() => {
+        if (heard || peak > 0.01) return
+        showToast({ title: language.t("voice.dictate.noAudio"), variant: "error" })
+        stopRecording()
+        setDictating(false)
+        setInterim("")
+      }, 4000)
     } catch (error) {
       showToast({ title: `${language.t("voice.dictate.permission")}: ${String(error)}`, variant: "error" })
       stopRecording()
