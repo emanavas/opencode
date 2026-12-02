@@ -14,6 +14,8 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import en from "@/runtime/i18n/en"
+import { dictate, dictationSupported } from "@opencode/session-ui/voice"
+import { showToast } from "@/shell/notifications/toast"
 import { useVoice } from "./context"
 import {
   canGrabVoicePanel,
@@ -55,6 +57,53 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   const enabled = () =>
     platform.platform === "desktop" && import.meta.env.VITE_OPENCODE_CHANNEL !== "prod" && state.enabled
 
+  const [dictating, setDictating] = createSignal(false)
+  const [interim, setInterim] = createSignal("")
+  let recognition: ReturnType<typeof dictate> | undefined
+
+  onCleanup(() => recognition?.stop())
+
+  /** Appends the transcript to the draft; it never sends, so the user reviews it first. */
+  const insert = (text: string) => {
+    const editor = document.querySelector<HTMLElement>('[data-component="composer-editor"]')
+    if (!editor) return
+    editor.focus()
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    range.collapse(false)
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.execCommand("insertText", false, text.trim() + " ")
+  }
+
+  const toggleDictation = () => {
+    if (dictating()) {
+      recognition?.stop()
+      setDictating(false)
+      setInterim("")
+      return
+    }
+
+    recognition = dictate({
+      onText: insert,
+      onInterim: setInterim,
+      onState: (next) => setDictating(next === "listening"),
+      onError: (error) => {
+        setDictating(false)
+        setInterim("")
+        if (error === "not-allowed" || error === "service-not-allowed")
+          showToast({ title: language.t("voice.dictate.permission"), variant: "error" })
+      },
+    })
+
+    if (!recognition) {
+      showToast({ title: language.t("voice.dictate.unsupported"), variant: "error" })
+      return
+    }
+    setDictating(true)
+  }
+
   createEffect(() => {
     const session = props.session
 
@@ -64,6 +113,18 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
   return (
     <>
       {props.children}
+      <Show when={dictationSupported()}>
+        <div class="voice-dictate-action">
+          <Button
+            size="small"
+            variant={dictating() ? "contrast" : "ghost"}
+            onClick={toggleDictation}
+            aria-label={language.t(dictating() ? "voice.dictate.stop" : "voice.dictate")}
+          >
+            {dictating() ? interim() || language.t("voice.dictate.listening") : language.t("voice.dictate")}
+          </Button>
+        </div>
+      </Show>
       <Show when={enabled() && props.session && voice.view().canStart}>
         <div class="voice-call-action">
           <Button

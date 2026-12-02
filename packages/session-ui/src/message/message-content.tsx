@@ -58,6 +58,7 @@ import type {
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { agentLabel } from "./agent-label"
 import { isInterruptedError } from "../timeline/turn-phase-machine"
+import { speak, speechSupported, stopSpeaking, voiceSettings } from "../voice/speech"
 import { attached, typeLabel } from "../components/message-file"
 import { resolveAttachmentMediaTarget } from "./attachment-media-machine"
 import { createAttachmentMedia } from "./attachment-media"
@@ -129,12 +130,13 @@ function MessageActionButton(
     copied: boolean
     label: JSX.Element
     size?: "small" | "normal"
+    icon?: "copy" | "outline-audio"
   },
 ) {
   return (
     <Tooltip appearance="compact" value={props.label} placement="top" gutter={4} forceOpen={props.copied || undefined}>
       <IconButton
-        icon={<Icon name={props.copied ? "check" : "copy"} />}
+        icon={<Icon name={props.copied ? "check" : (props.icon ?? "copy")} />}
         size={props.size ?? "normal"}
         variant="ghost-muted"
         disabled={props.disabled}
@@ -1137,6 +1139,23 @@ export function AssistantTextContent(props: {
   })
 
   const copy = createCopyFeedback()
+  const [speaking, setSpeaking] = createSignal(false)
+  const canSpeak = createMemo(() => speechSupported() && !!props.text.trim())
+
+  // Auto reads a reply once it stops streaming, never the history that mounted with the page.
+  createEffect(
+    on(
+      () => props.message.time.completed === undefined,
+      (streaming, previous) => {
+        if (previous && !streaming && voiceSettings().auto) setSpeaking(speak(props.text))
+      },
+      { defer: true },
+    ),
+  )
+
+  onCleanup(() => {
+    if (speaking()) stopSpeaking()
+  })
 
   return (
     <Show when={props.text}>
@@ -1168,6 +1187,26 @@ export function AssistantTextContent(props: {
         data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}
         data-interrupted={interrupted() ? "" : undefined}
       >
+        <Show when={canSpeak()}>
+          <MessageActionButton
+            copied={false}
+            icon="outline-audio"
+            size="small"
+            label={speaking() ? i18n.t("ui.message.stopSpeaking") : i18n.t("ui.message.speakResponse")}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (speaking()) {
+                stopSpeaking()
+                setSpeaking(false)
+
+                return
+              }
+
+              setSpeaking(speak(props.text))
+            }}
+            aria-label={speaking() ? i18n.t("ui.message.stopSpeaking") : i18n.t("ui.message.speakResponse")}
+          />
+        </Show>
         <MessageActionButton
           copied={copy.copied()}
           size="small"

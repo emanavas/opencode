@@ -82,3 +82,4 @@
 .voice-caption span {
   color: var(--v2-text-text-faint);
 }
+.voice-dictate-action { position: fixed; right: 18px; bottom: 96px; z-index: 40; display: flex; gap: 8px; }
