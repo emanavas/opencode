@@ -48,6 +48,25 @@ const PanelState = Persistence.struct({
 
 console.log("[voice] build v13 loaded")
 
+function MicIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      class="size-4"
+      aria-hidden="true"
+    >
+      <rect x="9" y="2" width="6" height="12" rx="3" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <path d="M12 19v3" />
+    </svg>
+  )
+}
+
 export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefined; setDraft?: (text: string) => void }>) {
   const voice = useVoice()
   const server = useServer()
@@ -413,7 +432,7 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
           <IconButton
             size="small"
             variant={dictating() ? "contrast" : "ghost-muted"}
-            icon={<Icon name={dictating() ? "stop" : "outline-audio"} />}
+            icon={dictating() ? <Icon name="stop" /> : <MicIcon />}
             onClick={toggleDictation}
             aria-label={language.t(dictating() ? "voice.dictate.stop" : "voice.dictate")}
           />
