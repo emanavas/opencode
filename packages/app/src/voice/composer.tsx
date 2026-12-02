@@ -237,7 +237,9 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
         setInterim("")
       }, 4000)
     } catch (error) {
-      showToast({ title: `${language.t("voice.dictate.permission")}: ${String(error)}`, variant: "error" })
+      const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      setInterim(`${language.t("voice.dictate.permission")} (${message})`)
+      showToast({ title: `${language.t("voice.dictate.permission")} (${message})`, variant: "error" })
       stopRecording()
       setDictating(false)
     }
@@ -307,6 +309,11 @@ export function VoiceComposer(props: ParentProps<{ session: SessionInfo | undefi
       stopRecording()
       setDictating(false)
       setInterim("")
+      return
+    }
+
+    if (navigator.userAgent.includes("Electron")) {
+      showToast({ title: language.t("voice.dictate.electron"), variant: "error" })
       return
     }
 

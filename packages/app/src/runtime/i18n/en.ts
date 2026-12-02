@@ -72,6 +72,7 @@ export const dict = {
   "voice.dictate.stop": "Stop dictation",
   "voice.dictate.listening": "Listening…",
   "voice.dictate.transcribing": "Transcribing…",
+  "voice.dictate.electron": "Dictation is not available in the desktop app. Use Hex, or open the web UI in Chrome.",
   "voice.dictate.noAudio": "No microphone signal. In the desktop app use Hex, or open the web UI in Chrome.",
   "voice.dictate.permission": "Microphone permission denied",
   "voice.dictate.unsupported": "Dictation is not available in this browser",
